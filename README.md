@@ -2,7 +2,7 @@
 
 A GitHub Actions CI/CD pipeline that adds an AI review stage to Terraform deployments. The AI reviewer evaluates whether infrastructure changes *should* be deployed — not just whether they *can* be.
 
-## What It Does
+## What It Does 
 
 ```
 fmt → validate → static-analysis → plan → ai-review → apply
