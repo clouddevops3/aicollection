@@ -1,0 +1,67 @@
+{
+  "summary": "This change deploys a VPC with networking, an artifact S3 bucket, and an Auto Scaling Group for the 'sidepoc' dev environment. The compute and networking configurations follow good practices, but the storage module has two issues that warrant attention before deployment.",
+  "overall_risk": "HIGH",
+  "recommendation": "REQUIRES_CHANGES",
+  "findings": [
+    {
+      "id": "F-001",
+      "severity": "HIGH",
+      "category": "SECURITY",
+      "title": "S3 Artifact Bucket Has Public Access Enabled",
+      "description": "The bucket 'sidepoc-dev-artifacts' is configured with allow_public_access = true, which disables all four S3 public access block controls (block_public_acls, block_public_policy, ignore_public_acls, restrict_public_buckets). Based on the bucket's name, usage by the compute module to pull deployment artifacts, and its integration with scoped IAM policies, public access is almost certainly unintentional. This would allow anyone on the internet to potentially enumerate or access bucket contents if a public ACL or bucket policy were ever applied.",
+      "resource": "module.storage.aws_s3_bucket_public_access_block.artifacts",
+      "recommendation": "Set allow_public_access = false in environments/dev.tfvars. Verify that no external consumers require direct public S3 access — the compute instances already use an IAM role for bucket access, so public access is not needed for the described workflow.",
+      "references": [
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html",
+        "https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3_bucket_public_access_block"
+      ]
+    },
+    {
+      "id": "F-002",
+      "severity": "MEDIUM",
+      "category": "SECURITY",
+      "title": "S3 Bucket Encryption Disabled",
+      "description": "The artifact bucket is deployed with enable_encryption = false, meaning no server-side encryption (SSE) is configured. Artifact buckets typically contain compiled binaries, environment-specific configuration files, and deployment packages. Even in a dev environment, encryption at rest is a baseline control and should not be disabled — it adds no deployment complexity and protects against accidental data exposure.",
+      "resource": "module.storage.aws_s3_bucket_server_side_encryption_configuration.artifacts",
+      "recommendation": "Set enable_encryption = true. At minimum, use SSE-S3 (AES256) which requires no additional configuration or cost. If this is a stepping stone to prod, provision a KMS key now and set kms_key_arn to enforce SSE-KMS with key rotation.",
+      "references": [
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/serv-side-encryption.html",
+        "https://docs.aws.amazon.com/kms/latest/developerguide/services-s3.html"
+      ]
+    },
+    {
+      "id": "F-003",
+      "severity": "LOW",
+      "category": "COST",
+      "title": "No S3 Lifecycle Policy for Non-Current Versions",
+      "description": "S3 versioning is enabled (good), but there is no lifecycle rule to expire non-current object versions. Over time, artifact buckets accumulate many versions per artifact and storage costs grow unbounded. A 30-day expiry on non-current versions is a safe default for dev environments.",
+      "resource": "module.storage.aws_s3_bucket.artifacts",
+      "recommendation": "Add an aws_s3_bucket_lifecycle_configuration resource with a noncurrent_version_expiration block. A 30-day retention for dev and 90-day for prod is a reasonable starting point.",
+      "references": [
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lifecycle-mgmt.html"
+      ]
+    },
+    {
+      "id": "F-004",
+      "severity": "INFO",
+      "category": "BEST_PRACTICE",
+      "title": "Launch Template Uses $Latest Instead of Pinned Version",
+      "description": "The ASG launch template references version = \"$Latest\". While convenient, this means any launch template update immediately affects new instances without requiring an ASG rolling update, which can cause drift between running and new instances during deployments.",
+      "resource": "module.compute.aws_autoscaling_group.app",
+      "recommendation": "Consider pinning to a specific launch template version or using version = \"$Default\" with an explicit default version update step in your deployment process. This is minor for a dev environment but worth addressing before promoting to production.",
+      "references": [
+        "https://docs.aws.amazon.com/autoscaling/ec2/userguide/launch-templates.html"
+      ]
+    }
+  ],
+  "positive_observations": [
+    "IMDSv2 is correctly enforced on the EC2 launch template (http_tokens = required), preventing SSRF-based metadata credential theft.",
+    "EC2 instances are deployed in private subnets with associate_public_ip_address = false — compute is not directly internet-exposed.",
+    "IAM role for EC2 follows least-privilege: only s3:GetObject and s3:ListBucket on the specific artifact bucket, not a wildcard policy.",
+    "VPC Flow Logs are enabled on the networking module, providing network visibility for security incidents.",
+    "S3 versioning is enabled, providing object recovery capability.",
+    "The security group restricts inbound traffic to the VPC CIDR only (10.0.0.0/16), not 0.0.0.0/0."
+  ],
+  "cost_estimate_notes": "The NAT Gateway configuration deploys one gateway per AZ (2 total), which is the HA-correct configuration but costs approximately $65-70/month in us-east-1 before data processing fees. For a dev environment with light traffic, a single NAT Gateway (1 AZ) would save ~$35/month. Consider parameterising the NAT Gateway count and reducing it for non-production environments. The t3.small instance type is appropriate for a dev/POC workload.",
+  "reviewed_at": "2025-08-14T11:23:45+00:00"
+}
